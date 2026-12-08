@@ -6,6 +6,8 @@
 
 #include "sc_test.h"
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -412,6 +414,31 @@ int main() {
         const auto outlines = file.resolve(file.catalog().at("Outlines")).as<sc::pdflite::dictionary>();
         CHECK(outlines.contains("First"));
         CHECK_THROWS_AS((sc::html2pdf::converter{std::vector<sc::html2pdf::run>{}, settings}), std::invalid_argument);
+    }
+
+    SECTION("A long table's pages start at a row's top, its padding with it (not at its text)");
+    {
+        std::string html = "<table><thead><tr><th>HeadCell</th></tr></thead><tbody>";
+        for (int i = 0; i < 120; ++i) html += "<tr><td>Row " + std::to_string(i) + "</td></tr>";
+        html += "</tbody></table>";
+        sc::html2pdf::options settings;
+        settings.builtin_fonts = true;
+        settings.css = "table { border-collapse: collapse } th, td { padding: 6pt 4pt; border-bottom: 0.5pt solid #000 }";
+        const sc::html2pdf::converter pdf{html, settings};
+        // The same laid out alone: where its rows start
+        auto options = settings.html;
+        options.builtin_fonts = true;
+        options.css = settings.css;
+        sc::litehtml::html alone{html, options};
+        const double width = (595.2756 - (settings.margins.left + settings.margins.right) * 72 / 25.4) / 0.75;
+        alone.layout(width);
+        std::vector<double> tops;
+        for (const auto &row: alone.select("tr")) tops.push_back(row.box().top());
+        CHECK(pdf.cuts().size() >= 3);
+        for (std::size_t i = 1; i < pdf.cuts().size(); ++i) {
+            const double top = pdf.cuts()[i].top;
+            CHECK_MSG(std::ranges::any_of(tops, [&](const double row) { return std::abs(row - top) < 0.6; }), "page " + std::to_string(i + 1) + " starts at " + std::to_string(top));
+        }
     }
 
     SECTION("A heading, a short paragraph, then a page break: all three on one page, no blank page");

@@ -186,7 +186,7 @@ namespace sc {
             // which band they're from.
             std::vector<double> leads;
             std::vector<std::size_t> lead_bands;
-            // A table's header rows kept with its first body row: never alone at a page's foot.
+            // A table's header rows kept with its first body row (never alone at a page's foot), and each row kept whole.
             std::vector<kept> header_keeps;
             std::size_t first = 0; // its first page among the content's pages, from 0
 
@@ -600,6 +600,10 @@ namespace sc {
             }
             const auto tables = f.content->select("table");
             const auto rows = f.content->select("tr");
+            // A table row that fits on a page stays whole, as browsers print it: a page starts at its top, its
+            // cells' padding with it, not at its text (under a repeated header that left the text touching it).
+            for (const auto &row: rows)
+                if (const rect r = row.box(); r.height() > 0) f.header_keeps.push_back({r.top(), r.bottom()});
             for (const auto &head: f.content->select("thead")) {
                 const rect h = head.box();
                 if (h.height() <= 0) continue;
