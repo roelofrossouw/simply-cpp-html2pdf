@@ -147,15 +147,16 @@ namespace sc {
         void checked() const {
             if (check) check();
         }
-        double page_width = 0, page_height = 0; // points
-        double width = 0;                        // the content's, px
-        double header_first = 0, header_other = 0, footer = 0; // heights, px
 
-        std::optional<litehtml::html> content;
-        graphics::drawing recorded;
-        std::vector<measured> recorded_sizes;
-        std::vector<cut> cuts;
-        std::vector<marker> markers;
+        // A page's shape: its size (points), the content's width (px), and the header's and
+        // footer's heights laid out at that width (px). One for each orientation in use.
+        struct shape {
+            graphics::orientation turned;
+            double page_width = 0, page_height = 0;
+            double width = 0;
+            double header_first = 0, header_other = 0, footer = 0;
+        };
+        std::map<graphics::orientation, shape> shapes;
 
         // The table of contents' headings (toc_headings), in order.
         struct heading {
@@ -164,52 +165,84 @@ namespace sc {
             double top;
             double inside; // a point inside its first line: the page it's on is the one that shows its text
         };
-        std::vector<heading> headings;
 
         // Tables with header rows (repeat_table_headers): the table's and its <thead>'s extent.
         struct header_band {
             double table_top, table_bottom, head_top, head_bottom;
             double last_text; // the top of its last line of text or image: a page starting below it has none of its rows
         };
-        std::vector<header_band> bands;
-        // For each content page (cut), the height its repeated header rows take at its top (px), and
-        // which band they're from.
-        std::vector<double> leads;
-        std::vector<std::size_t> lead_bands;
-        // A table's header rows kept with its first body row: never alone at a page's foot.
-        std::vector<kept> header_keeps;
 
-        // The table of contents, when there's one.
+        // A run of the content laid out at its pages' width (a landscape run wider), starting a page.
+        struct flow {
+            const shape *form = nullptr;
+            std::optional<litehtml::html> content;
+            graphics::drawing recorded;
+            std::vector<measured> recorded_sizes;
+            std::vector<cut> cuts;
+            std::vector<marker> markers;
+            std::vector<heading> headings;
+            std::vector<header_band> bands;
+            // For each of its pages (cut), the height its repeated header rows take at its top (px), and
+            // which band they're from.
+            std::vector<double> leads;
+            std::vector<std::size_t> lead_bands;
+            // A table's header rows kept with its first body row: never alone at a page's foot.
+            std::vector<kept> header_keeps;
+            std::size_t first = 0; // its first page among the content's pages, from 0
+
+            [[nodiscard]] double lead_of(const std::size_t i) const { return i < leads.size() ? leads[i] : 0; }
+        };
+        std::vector<flow> flows;
+        std::vector<cut> all_cuts; // every flow's, in order (cuts())
+
+        // The table of contents, when there's one, in the options' orientation.
         std::optional<litehtml::html> toc;
         graphics::drawing toc_recorded;
         std::vector<measured> toc_sizes;
         std::vector<cut> toc_cuts;
         unsigned toc_start = 0; // the page it starts on; 0 for none
 
+        [[nodiscard]] const shape &main_shape() const { return shapes.at(settings.turned); }
+
         [[nodiscard]] double margin_top(const unsigned page) const {
             return points(page == 1 && settings.margins.first_top ? *settings.margins.first_top : settings.margins.top);
         }
 
-        [[nodiscard]] double header_height(const unsigned page) const { return (page == 1 ? header_first : header_other) * points_per_px; }
+        [[nodiscard]] static double header_height(const unsigned page, const shape &form) {
+            return (page == 1 ? form.header_first : form.header_other) * points_per_px;
+        }
 
-        // Where the content goes on a page, in points.
-        [[nodiscard]] rect content_area(const unsigned page) const {
-            const double top = margin_top(page) + header_height(page);
-            const double bottom = page_height - points(settings.margins.bottom) - footer * points_per_px;
-            return {points(settings.margins.left), top, width * points_per_px, std::max(1.0, bottom - top)};
+        // Where the content goes on a page of a shape, in points.
+        [[nodiscard]] rect content_area(const unsigned page, const shape &form) const {
+            const double top = margin_top(page) + header_height(page, form);
+            const double bottom = form.page_height - points(settings.margins.bottom) - form.footer * points_per_px;
+            return {points(settings.margins.left), top, form.width * points_per_px, std::max(1.0, bottom - top)};
         }
 
         [[nodiscard]] unsigned toc_count() const { return static_cast<unsigned>(toc_cuts.size()); }
 
-        // The page content page i (from 0) lands on, the table of contents' pages counted.
+        [[nodiscard]] std::size_t content_count() const { return flows.empty() ? 0 : flows.back().first + flows.back().cuts.size(); }
+
+        // The page content page i (from 0, every flow's counted) lands on, the table of contents' pages counted.
         [[nodiscard]] unsigned page_of_content(const std::size_t i) const {
             const auto page = static_cast<unsigned>(i + 1);
             return toc_start && page >= toc_start ? page + toc_count() : page;
         }
 
+        [[nodiscard]] unsigned page_of(const flow &f, const std::size_t i) const { return page_of_content(f.first + i); }
+
         [[nodiscard]] unsigned page_of_toc(const std::size_t i) const { return static_cast<unsigned>(toc_start + i); }
 
-        [[nodiscard]] unsigned page_count() const { return static_cast<unsigned>(cuts.size()) + toc_count(); }
+        [[nodiscard]] unsigned page_count() const { return static_cast<unsigned>(content_count()) + toc_count(); }
+
+        // A page's shape: its flow's, or the table of contents' (the options').
+        [[nodiscard]] const shape &shape_of(const unsigned page) const {
+            if (toc_start && page >= toc_start && page < toc_start + toc_count()) return main_shape();
+            const std::size_t i = page - 1 - (toc_start && page >= toc_start ? toc_count() : 0);
+            for (const auto &f: flows)
+                if (i < f.first + f.cuts.size()) return *f.form;
+            return main_shape();
+        }
 
         // The content page holding y (px), from 0.
         [[nodiscard]] static std::size_t cut_at(const std::vector<cut> &pages, const double y) {
@@ -218,12 +251,9 @@ namespace sc {
             return pages.empty() ? 0 : pages.size() - 1;
         }
 
-        // Cuts a recorded document into pages, its page i (from 0) landing on page_of(i): each page
-        // ends at the next hard break, or else as low as it can without going through text, an
-        // image or a box kept whole.
         // The header band a page starting at start repeats (a table goes on past start, its header
         // rows above it), the innermost; none when it starts outside a table.
-        [[nodiscard]] std::optional<std::size_t> band_at(const double start) const {
+        [[nodiscard]] static std::optional<std::size_t> band_at(const std::vector<header_band> &bands, const double start) {
             std::optional<std::size_t> found;
             for (std::size_t i = 0; i < bands.size(); ++i) {
                 const auto &band = bands[i];
@@ -232,11 +262,15 @@ namespace sc {
             return found;
         }
 
+        // Cuts a recorded document into pages of a shape, its page i (from 0) landing on page_of(i):
+        // each page ends at the next hard break, or else as low as it can without going through text,
+        // an image or a box kept whole. With bands, a page starting inside a table leaves room for its
+        // header rows (page_leads, page_bands).
         template<typename PageOf>
-        std::vector<cut> paginate(const graphics::drawing &picture, const std::vector<measured> &sizes, const double total,
-                                  std::vector<double> breaks, std::vector<kept> whole, PageOf page_of, std::vector<double> *page_leads = nullptr,
-                                  std::vector<std::size_t> *page_bands = nullptr) const {
-            const auto height = [&](const std::size_t i) { return content_area(page_of(i)).height() / points_per_px; };
+        std::vector<cut> paginate(const graphics::drawing &picture, const std::vector<measured> &sizes, const double total, std::vector<double> breaks,
+                                  std::vector<kept> whole, const shape &form, PageOf page_of, const std::vector<header_band> *bands = nullptr,
+                                  std::vector<double> *page_leads = nullptr, std::vector<std::size_t> *page_bands = nullptr) const {
+            const auto height = [&](const std::size_t i) { return content_area(page_of(i), form).height() / points_per_px; };
             const double tallest = std::max(height(0), height(1)); // a box taller than a page is cut after all
             const auto &items = picture.items();
             for (std::size_t i = 0; i < items.size(); ++i)
@@ -251,10 +285,10 @@ namespace sc {
                 // Room for a table's header rows repeated at the top, when the page starts inside it.
                 double lead = 0;
                 std::size_t band = 0;
-                if (page_leads && settings.repeat_table_headers) {
-                    if (const auto found = band_at(start)) {
+                if (bands && settings.repeat_table_headers) {
+                    if (const auto found = band_at(*bands, start)) {
                         band = *found;
-                        lead = bands[band].head_bottom - bands[band].head_top;
+                        lead = (*bands)[band].head_bottom - (*bands)[band].head_top;
                         if (lead > height(page) / 2) lead = 0; // a header that big isn't repeated
                     }
                 }
@@ -262,13 +296,17 @@ namespace sc {
                 if (page_bands) page_bands->push_back(band);
                 // At the next hard break, unless there's nothing above it on the page.
                 double hard = start + height(page) - lead;
+                bool at_break = false;
                 for (const double at: breaks)
                     if (at > start + 0.5 && at < hard && std::ranges::any_of(whole, [&](const kept &box) { return box.top >= start - 0.01 && box.top < at; })) {
                         hard = at;
+                        at_break = true;
                         break;
                     }
+                // Ending at a hard break, nothing moves: what follows starts the next page anyway (a heading kept
+                // with the next lines, a short paragraph and then a break, stays with that paragraph).
                 double end = hard;
-                for (bool moved = true; moved;) {
+                for (bool moved = !at_break; moved;) {
                     moved = false;
                     for (const auto &box: whole)
                         if (box.top > start + 0.5 && box.top < end && box.bottom > end + box.reach) {
@@ -312,29 +350,38 @@ namespace sc {
             return std::max(document.height(), picture.empty() ? 0.0 : picture.bounds().bottom());
         }
 
+        // Every flow cut into pages, one after the other.
         void paginate_content() {
-            auto [breaks, whole] = breaks_of(*content, settings.keep_with_next);
-            whole.insert(whole.end(), header_keeps.begin(), header_keeps.end());
-            const double total = total_of(*content, recorded);
-            cuts = paginate(recorded, recorded_sizes, total, breaks, whole, [&](const std::size_t i) { return page_of_content(i); }, &leads, &lead_bands);
+            std::size_t first = 0;
+            all_cuts.clear();
+            for (auto &f: flows) {
+                f.first = first;
+                auto [breaks, whole] = breaks_of(*f.content, settings.keep_with_next);
+                whole.insert(whole.end(), f.header_keeps.begin(), f.header_keeps.end());
+                const double total = total_of(*f.content, f.recorded);
+                f.cuts = paginate(f.recorded, f.recorded_sizes, total, breaks, whole, *f.form, [&](const std::size_t i) { return page_of_content(first + i); },
+                                  &f.bands, &f.leads, &f.lead_bands);
+                first += f.cuts.size();
+                all_cuts.insert(all_cuts.end(), f.cuts.begin(), f.cuts.end());
+            }
         }
-
-        [[nodiscard]] double lead_of(const std::size_t i) const { return i < leads.size() ? leads[i] : 0; }
 
         // What #tag# shows on a page, from the first marker on the latest page up to it that has
         // one: its image when its text is an image's path (whatever its alt), else its text.
         [[nodiscard]] std::string variable(const std::string &tag, const unsigned page) const {
             const marker *found = nullptr;
             unsigned found_on = 0;
-            for (const auto &each: markers) {
-                if (each.tag != tag) continue;
-                const unsigned on = page_of_content(cut_at(cuts, each.top));
-                if (on > page) break;
-                if (on != found_on) {
-                    found = &each;
-                    found_on = on;
+            for (const auto &f: flows)
+                for (const auto &each: f.markers) {
+                    if (each.tag != tag) continue;
+                    const unsigned on = page_of(f, cut_at(f.cuts, each.top));
+                    if (on > page) goto done;
+                    if (on != found_on) {
+                        found = &each;
+                        found_on = on;
+                    }
                 }
-            }
+        done:
             if (!found) return {};
             // As wide as the place it's in at most; the caller's CSS may size it further (img.section-image).
             if (!found->image.empty())
@@ -344,7 +391,7 @@ namespace sc {
 
         [[nodiscard]] std::string filled(std::string html, const unsigned page) const { return filled(std::move(html), page, std::to_string(page)); }
 
-        // The same, #Page# as number (a placeholder, for a layout used again: laid_out_part()).
+        // The same, #Page# as number (a placeholder, for a layout used again: part_for()).
         [[nodiscard]] std::string filled(std::string html, const unsigned page, const std::string &number) const {
             replace_all(html, "#Page#", number);
             replace_all(html, "#ToPage#", std::to_string(page_count()));
@@ -356,25 +403,26 @@ namespace sc {
             return html;
         }
 
-        [[nodiscard]] litehtml::html header_or_footer(const std::string &html, const unsigned page) const {
-            return laid_out(filled(html, page), page);
+        [[nodiscard]] litehtml::html header_or_footer(const std::string &html, const unsigned page, const shape &form) const {
+            return laid_out(filled(html, page), page, form);
         }
 
-        // HTML filled in for a page, as a header or footer laid out.
-        [[nodiscard]] litehtml::html laid_out(const std::string &text, const unsigned page) const {
+        // HTML filled in for a page, as a header or footer laid out at its shape's width.
+        [[nodiscard]] litehtml::html laid_out(const std::string &text, const unsigned page, const shape &form) const {
             auto options = settings.html;
             options.css = settings.css + (page == 1 ? first_page_css : other_page_css);
             litehtml::html document{prepared(text), options};
-            document.layout(width);
+            document.layout(form.width);
             return document;
         }
 
         // A header or footer laid out once and drawn on every page that shows the same: the same
-        // #section#, #subsection# and #subtitle#, a page number of the same length, and the first
-        // page's or the others' CSS. Laying it out again for every page was most of save()'s time
-        // (a 34 kB stylesheet parsed twice a page). The page number is laid out as a placeholder of
-        // as many digits and put in the drawing afterwards: the same width when the font's digits all
-        // are (most fonts', and the built-in fonts'). Where that can't be relied on, it isn't reused.
+        // #section#, #subsection# and #subtitle#, a page number of the same length, the first
+        // page's or the others' CSS, and the same width. Laying it out again for every page was most
+        // of save()'s time (a 34 kB stylesheet parsed twice a page). The page number is laid out as a
+        // placeholder of as many digits and put in the drawing afterwards: the same width when the
+        // font's digits all are (most fonts', and the built-in fonts'). Where that can't be relied on,
+        // it isn't reused.
         struct part {
             std::optional<litehtml::html> document;
             graphics::drawing picture;
@@ -383,7 +431,7 @@ namespace sc {
         };
 
         // The digit text doesn't show (outside tags and entities), to stand for the page number;
-        // '0' when every digit shows (and the count in reusable_part() then decides).
+        // '0' when every digit shows (and the count in part_for() then decides).
         static char unused_digit(const std::string_view html) {
             bool used[10] = {};
             bool in_tag = false, in_entity = false;
@@ -423,7 +471,7 @@ namespace sc {
         // The header or footer html for a page: its drawing (in px, from its top left), and the
         // document (for its links), from parts when laid out before.
         std::pair<graphics::drawing, const litehtml::html *> part_for(std::map<std::string, part> &parts, const std::string &html, const unsigned page,
-                                                       std::optional<litehtml::html> &alone) const {
+                                                                      const shape &form, std::optional<litehtml::html> &alone) const {
             const std::string number = std::to_string(page);
             const auto pages_in = occurrences(html, "#Page#");
             // #Page# marked first (a control character no HTML has), then made the placeholder.
@@ -432,11 +480,11 @@ namespace sc {
             const char digit = unused_digit(with_placeholder);
             const std::string placeholder(number.size(), digit);
             replace_all(with_placeholder, mark, placeholder);
-            const std::string key = std::string{page == 1 ? "1:" : "n:"} + with_placeholder;
+            const std::string key = std::string{page == 1 ? "1" : "n"} + (form.turned == graphics::orientation::landscape ? "l:" : "p:") + with_placeholder;
             auto [found, made] = parts.try_emplace(key);
             part &each = found->second;
             if (made) {
-                each.document.emplace(laid_out(with_placeholder, page));
+                each.document.emplace(laid_out(with_placeholder, page, form));
                 each.picture = each.document->drawing();
                 each.placeholder = pages_in ? placeholder : std::string{};
                 // Reused only when the placeholder is found as often as #Page# is in the html, and
@@ -453,7 +501,7 @@ namespace sc {
                 each.reusable = fits && seen == pages_in;
             }
             if (!each.reusable) {
-                alone.emplace(laid_out(filled(html, page), page));
+                alone.emplace(laid_out(filled(html, page), page, form));
                 return {alone->drawing(), &*alone};
             }
             graphics::drawing out = each.picture;
@@ -472,22 +520,24 @@ namespace sc {
         [[nodiscard]] std::string toc_html() const {
             std::string out = "<div class=\"toc\"><h1 class=\"title\">" + settings.toc_title + "</h1>";
             if (!settings.toc_headings.empty()) {
-                for (const auto &each: headings) {
-                    const auto page = std::to_string(page_of_content(cut_at(cuts, each.inside)));
-                    const std::string href = each.id.empty() ? "#page=" + page : "#" + attribute_text(each.id);
-                    out += "<p class=\"toc-h" + std::to_string(each.level) + "\"><span class=\"toc-page\" style=\"float: right\">" + page +
-                           "</span><a href=\"" + href + "\">" + html_text(each.text) + "</a></p>";
-                }
+                for (const auto &f: flows)
+                    for (const auto &each: f.headings) {
+                        const auto page = std::to_string(page_of(f, cut_at(f.cuts, each.inside)));
+                        const std::string href = each.id.empty() ? "#page=" + page : "#" + attribute_text(each.id);
+                        out += "<p class=\"toc-h" + std::to_string(each.level) + "\"><span class=\"toc-page\" style=\"float: right\">" + page +
+                               "</span><a href=\"" + href + "\">" + html_text(each.text) + "</a></p>";
+                    }
                 return out + "</div>";
             }
-            for (const auto &each: markers) {
-                if (each.tag == "subtitle") {
-                    out += "<h2>" + each.text + "</h2>";
-                } else if (each.tag == "section") {
-                    const auto page = std::to_string(page_of_content(cut_at(cuts, each.top)));
-                    out += "<p><a href=\"#page=" + page + "\">" + each.text + "</a><span style=\"float: right\">Page " + page + "</span></p>";
+            for (const auto &f: flows)
+                for (const auto &each: f.markers) {
+                    if (each.tag == "subtitle") {
+                        out += "<h2>" + each.text + "</h2>";
+                    } else if (each.tag == "section") {
+                        const auto page = std::to_string(page_of(f, cut_at(f.cuts, each.top)));
+                        out += "<p><a href=\"#page=" + page + "\">" + each.text + "</a><span style=\"float: right\">Page " + page + "</span></p>";
+                    }
                 }
-            }
             return out + "</div>";
         }
 
@@ -495,89 +545,102 @@ namespace sc {
             auto options = settings.html;
             options.css = settings.css + marker_css;
             toc.emplace(toc_html(), options);
-            toc->layout(width);
+            toc->layout(main_shape().width);
             toc_recorded = toc->drawing();
             toc_sizes = measured_of(toc_recorded);
             const auto [breaks, whole] = breaks_of(*toc);
-            toc_cuts = paginate(toc_recorded, toc_sizes, total_of(*toc, toc_recorded), breaks, whole,
+            toc_cuts = paginate(toc_recorded, toc_sizes, total_of(*toc, toc_recorded), breaks, whole, main_shape(),
                                 [&](const std::size_t i) { return page_of_toc(i); });
         }
 
-        impl(const std::string_view html, options given, std::function<void()> checking) : settings(std::move(given)), check(std::move(checking)) {
-            checked();
-            settings.html.builtin_fonts = settings.builtin_fonts;
-            if (!settings.html.images) settings.html.images.emplace(); // the header and footer, laid out for every page, read their images once
-            const auto page = page_dimensions(settings.size, settings.turned);
-            page_width = page.width();
-            page_height = page.height();
-            width = (page_width - points(settings.margins.left) - points(settings.margins.right)) / points_per_px;
-            if (width <= 0) throw std::invalid_argument("sc::html2pdf: the margins leave no room for the content");
-
+        // A page shape for an orientation: its size, the content's width, the header's and footer's heights.
+        const shape &shape_for(const graphics::orientation turned) {
+            if (const auto found = shapes.find(turned); found != shapes.end()) return found->second;
+            shape form{turned};
+            const auto page = page_dimensions(settings.size, turned);
+            form.page_width = page.width();
+            form.page_height = page.height();
+            form.width = (form.page_width - points(settings.margins.left) - points(settings.margins.right)) / points_per_px;
+            if (form.width <= 0) throw std::invalid_argument("sc::html2pdf: the margins leave no room for the content");
             // The header's and footer's heights, before their variables are known.
             if (!settings.header.empty()) {
-                header_first = header_or_footer(settings.header, 1).height();
-                header_other = header_or_footer(settings.header, 2).height();
+                form.header_first = header_or_footer(settings.header, 1, form).height();
+                form.header_other = header_or_footer(settings.header, 2, form).height();
             }
-            if (!settings.footer.empty()) footer = header_or_footer(settings.footer, 1).height();
+            if (!settings.footer.empty()) form.footer = header_or_footer(settings.footer, 1, form).height();
+            return shapes.emplace(turned, form).first->second;
+        }
 
+        // A run laid out at its shape's width: its drawing, markers, headings and tables' header rows.
+        void lay_out(flow &f, const std::string_view html) {
             auto options = settings.html;
             options.css = settings.css + marker_css;
             checked();
-            content.emplace(prepared(std::string{html}), options);
+            f.content.emplace(prepared(std::string{html}), options);
             checked();
-            content->layout(width);
+            f.content->layout(f.form->width);
             checked();
-            recorded = content->drawing();
-            recorded_sizes = measured_of(recorded);
+            f.recorded = f.content->drawing();
+            f.recorded_sizes = measured_of(f.recorded);
             checked();
-            for (const auto &element: content->select("section, subsection, subtitle")) {
+            for (const auto &element: f.content->select("section, subsection, subtitle")) {
                 const auto own = trimmed(element.text());
                 auto text = element.attribute("alt").value_or("");
                 if (text.empty()) text = own;
-                markers.push_back({element.name(), text, image_path(own) ? own : std::string{}, element.box().top()});
+                f.markers.push_back({element.name(), text, image_path(own) ? own : std::string{}, element.box().top()});
             }
-
             if (!settings.toc_headings.empty()) {
-                for (const auto &element: content->select(settings.toc_headings)) {
+                for (const auto &element: f.content->select(settings.toc_headings)) {
                     const auto tag = element.name();
                     const int level = tag.size() == 2 && (tag[0] == 'h' || tag[0] == 'H') && tag[1] >= '1' && tag[1] <= '6' ? tag[1] - '0' : 1;
                     const rect box = element.box();
-                    headings.push_back({level, trimmed(element.text()), element.attribute("id").value_or(""), box.top(), box.top() + std::min(box.height(), 30.0) / 2});
+                    f.headings.push_back({level, trimmed(element.text()), element.attribute("id").value_or(""), box.top(), box.top() + std::min(box.height(), 30.0) / 2});
                 }
-                std::ranges::stable_sort(headings, {}, &heading::top);
+                std::ranges::stable_sort(f.headings, {}, &heading::top);
             }
-            {
-                const auto tables = content->select("table");
-                const auto rows = content->select("tr");
-                for (const auto &head: content->select("thead")) {
-                    const rect h = head.box();
-                    if (h.height() <= 0) continue;
-                    std::optional<rect> table;
-                    for (const auto &each: tables) {
-                        const rect t = each.box();
-                        if (t.top() <= h.top() + 0.5 && t.bottom() >= h.bottom() - 0.5 && (!table || t.top() >= table->top())) table = t;
-                    }
-                    if (!table) continue;
-                    // The header and the first body row stay on one page (a heading kept with the
-                    // table reaches into the header, so the three move together).
-                    std::optional<rect> first;
-                    for (const auto &row: rows) {
-                        const rect r = row.box();
-                        if (r.top() >= h.bottom() - 0.5 && r.bottom() <= table->bottom() + 0.5 && r.left() >= table->left() - 0.5 &&
-                            r.right() <= table->right() + 0.5 && r.height() > 0 && (!first || r.top() < first->top()))
-                            first = r;
-                    }
-                    if (first) header_keeps.push_back({h.top(), first->bottom()});
-                    // Its rows' last text (or image), so a page that starts after them doesn't repeat the header.
-                    double last_text = -1;
-                    for (std::size_t k = 0; k < recorded.items().size(); ++k) {
-                        const rect &box = recorded_sizes[k].box;
-                        if (atomic(recorded.items()[k]) && box.top() >= h.bottom() - 0.5 && box.bottom() <= table->bottom() + 0.5 &&
-                            box.left() >= table->left() - 0.5 && box.right() <= table->right() + 0.5)
-                            last_text = std::max(last_text, box.top());
-                    }
-                    if (last_text >= 0) bands.push_back({table->top(), table->bottom(), h.top(), h.bottom(), last_text});
+            const auto tables = f.content->select("table");
+            const auto rows = f.content->select("tr");
+            for (const auto &head: f.content->select("thead")) {
+                const rect h = head.box();
+                if (h.height() <= 0) continue;
+                std::optional<rect> table;
+                for (const auto &each: tables) {
+                    const rect t = each.box();
+                    if (t.top() <= h.top() + 0.5 && t.bottom() >= h.bottom() - 0.5 && (!table || t.top() >= table->top())) table = t;
                 }
+                if (!table) continue;
+                // The header and the first body row stay on one page (a heading kept with the
+                // table reaches into the header, so the three move together).
+                std::optional<rect> first;
+                for (const auto &row: rows) {
+                    const rect r = row.box();
+                    if (r.top() >= h.bottom() - 0.5 && r.bottom() <= table->bottom() + 0.5 && r.left() >= table->left() - 0.5 &&
+                        r.right() <= table->right() + 0.5 && r.height() > 0 && (!first || r.top() < first->top()))
+                        first = r;
+                }
+                if (first) f.header_keeps.push_back({h.top(), first->bottom()});
+                // Its rows' last text (or image), so a page that starts after them doesn't repeat the header.
+                double last_text = -1;
+                for (std::size_t k = 0; k < f.recorded.items().size(); ++k) {
+                    const rect &box = f.recorded_sizes[k].box;
+                    if (atomic(f.recorded.items()[k]) && box.top() >= h.bottom() - 0.5 && box.bottom() <= table->bottom() + 0.5 &&
+                        box.left() >= table->left() - 0.5 && box.right() <= table->right() + 0.5)
+                        last_text = std::max(last_text, box.top());
+                }
+                if (last_text >= 0) f.bands.push_back({table->top(), table->bottom(), h.top(), h.bottom(), last_text});
+            }
+        }
+
+        impl(const std::vector<run> &runs, options given, std::function<void()> checking) : settings(std::move(given)), check(std::move(checking)) {
+            checked();
+            if (runs.empty()) throw std::invalid_argument("sc::html2pdf: no content");
+            settings.html.builtin_fonts = settings.builtin_fonts;
+            if (!settings.html.images) settings.html.images.emplace(); // the header and footer, laid out for every page, read their images once
+            shape_for(settings.turned);
+            flows.resize(runs.size());
+            for (std::size_t r = 0; r < runs.size(); ++r) {
+                flows[r].form = &shape_for(runs[r].turned);
+                lay_out(flows[r], runs[r].html);
             }
 
             // The table of contents' length moves the pages after it, which its entries number:
@@ -585,7 +648,7 @@ namespace sc {
             toc_start = settings.toc_page;
             paginate_content();
             if (toc_start) {
-                toc_start = std::min<unsigned>(toc_start, static_cast<unsigned>(cuts.size()) + 1);
+                toc_start = std::min<unsigned>(toc_start, static_cast<unsigned>(content_count()) + 1);
                 for (int round = 0; round < 5; ++round) {
                     checked();
                     const auto before = toc_count();
@@ -594,17 +657,6 @@ namespace sc {
                     if (toc_count() == before) break;
                 }
                 paginate_toc(); // numbered by the final cuts
-            }
-        }
-
-        template<typename PageOf>
-        void draw_pages(pdflite::writer &file, const graphics::drawing &picture, const std::vector<measured> &sizes, const std::vector<cut> &pages,
-                        PageOf page_of) const {
-            for (std::size_t i = 0; i < pages.size(); ++i) {
-                checked();
-                const unsigned page = page_of(i);
-                file.set_page(page);
-                draw_part(file, picture, sizes, pages[i], content_area(page));
             }
         }
 
@@ -643,27 +695,36 @@ namespace sc {
         };
 
         template<typename PageOf>
-        [[nodiscard]] placed place(const std::vector<cut> &pages, PageOf page_of, const double x, const double y) const {
+        [[nodiscard]] placed place(const std::vector<cut> &pages, PageOf page_of, const shape &form, const double x, const double y) const {
             const auto i = cut_at(pages, y);
             const unsigned page = page_of(i);
-            const rect area = content_area(page);
+            const rect area = content_area(page, form);
             return {page, area.left() + x * points_per_px, area.top() + (y - pages[i].top) * points_per_px};
         }
 
-        [[nodiscard]] std::optional<placed> content_place(const double x, const double y) const {
-            auto at = place(cuts, [&](const std::size_t i) { return page_of_content(i); }, x, y);
-            at.y += lead_of(cut_at(cuts, y)) * points_per_px;
+        [[nodiscard]] std::optional<placed> content_place(const flow &f, const double x, const double y) const {
+            auto at = place(f.cuts, [&](const std::size_t i) { return page_of(f, i); }, *f.form, x, y);
+            at.y += f.lead_of(cut_at(f.cuts, y)) * points_per_px;
             return at;
         }
 
         [[nodiscard]] std::optional<placed> toc_place(const double x, const double y) const {
             if (toc_cuts.empty()) return std::nullopt;
-            return place(toc_cuts, [&](const std::size_t i) { return page_of_toc(i); }, x, y);
+            return place(toc_cuts, [&](const std::size_t i) { return page_of_toc(i); }, main_shape(), x, y);
+        }
+
+        // Where an element with this id (or an <a name>) is, in whichever flow has it.
+        [[nodiscard]] std::optional<placed> target(const std::string &id) const {
+            for (const auto &f: flows) {
+                auto found = f.content->select("[id=\"" + id + "\"]");
+                if (found.empty()) found = f.content->select("a[name=\"" + id + "\"]");
+                if (!found.empty()) return content_place(f, found.front().box().left(), found.front().box().top());
+            }
+            return std::nullopt;
         }
 
         // The links in a document, where(x, y) placing a point of it (px) on its page.
-        void add_links(pdflite::writer &file, const litehtml::html &document, const std::function<std::optional<placed>(double, double)> &where,
-                       const litehtml::html &targets) const {
+        void add_links(pdflite::writer &file, const litehtml::html &document, const std::function<std::optional<placed>(double, double)> &where) const {
             for (const auto &link: document.select("a[href]")) {
                 const auto href = link.attribute("href").value_or("");
                 const rect box = link.box();
@@ -679,12 +740,7 @@ namespace sc {
                         // not a number: no link
                     }
                 } else if (href.starts_with('#')) {
-                    const auto id = href.substr(1);
-                    auto found = targets.select("[id=\"" + id + "\"]");
-                    if (found.empty()) found = targets.select("a[name=\"" + id + "\"]");
-                    if (found.empty()) continue;
-                    if (const auto to = content_place(found.front().box().left(), found.front().box().top()))
-                        file.add_link(to->page, area, std::max(0.0, to->y - 4));
+                    if (const auto to = target(href.substr(1))) file.add_link(to->page, area, std::max(0.0, to->y - 4));
                 } else {
                     file.add_link(litehtml::html::resolve(href, settings.html.base_url), area);
                 }
@@ -694,74 +750,88 @@ namespace sc {
         void add_outline(pdflite::writer &file) const {
             if (!settings.toc_headings.empty()) {
                 int top = 6;
-                for (const auto &each: headings) top = std::min(top, each.level);
-                for (const auto &each: headings) {
-                    const auto at = content_place(0, std::max(each.top, cuts[cut_at(cuts, each.inside)].top));
-                    file.add_outline(each.text, at->page, at->y, each.level - top);
-                }
+                for (const auto &f: flows)
+                    for (const auto &each: f.headings) top = std::min(top, each.level);
+                for (const auto &f: flows)
+                    for (const auto &each: f.headings) {
+                        const auto at = content_place(f, 0, std::max(each.top, f.cuts[cut_at(f.cuts, each.inside)].top));
+                        file.add_outline(each.text, at->page, at->y, each.level - top);
+                    }
                 return;
             }
-            bool titled = false;
-            for (const auto &each: markers) {
-                if (each.tag == "subsection") continue;
-                const auto at = content_place(0, each.top);
-                if (each.tag == "subtitle") titled = true;
-                file.add_outline(each.text, at->page, at->y, each.tag == "section" && titled ? 1 : 0);
-            }
-            if (markers.empty()) {
-                for (const auto &heading: content->select("h1, h2, h3")) {
-                    const auto at = content_place(0, heading.box().top());
-                    file.add_outline(heading.text(), at->page, at->y, heading.name()[1] - '1');
+            bool titled = false, any = false;
+            for (const auto &f: flows)
+                for (const auto &each: f.markers) {
+                    any = true;
+                    if (each.tag == "subsection") continue;
+                    const auto at = content_place(f, 0, each.top);
+                    if (each.tag == "subtitle") titled = true;
+                    file.add_outline(each.text, at->page, at->y, each.tag == "section" && titled ? 1 : 0);
                 }
-            }
+            if (!any)
+                for (const auto &f: flows)
+                    for (const auto &heading: f.content->select("h1, h2, h3")) {
+                        const auto at = content_place(f, 0, heading.box().top());
+                        file.add_outline(heading.text(), at->page, at->y, heading.name()[1] - '1');
+                    }
         }
 
-        void draw_margins(pdflite::writer &file, const unsigned page) const {
+        void draw_margins(pdflite::writer &file, const unsigned page, const shape &form) const {
             const sc::graphics::stroke red{sc::color{0.65, 0, 0}, 0.5}, green{sc::color{0.5, 0.65, 0}, 0.5};
-            const double left = points(settings.margins.left), right = page_width - points(settings.margins.right);
-            const double top = margin_top(page), bottom = page_height - points(settings.margins.bottom);
+            const double left = points(settings.margins.left), right = form.page_width - points(settings.margins.right);
+            const double top = margin_top(page), bottom = form.page_height - points(settings.margins.bottom);
             file.draw(rect{left, top, right - left, bottom - top}, red);
-            if (header_height(page) > 0) file.draw(rect{left, top, right - left, header_height(page)}, green);
-            if (footer > 0) file.draw(rect{left, bottom - footer * points_per_px, right - left, footer * points_per_px}, green);
+            if (header_height(page, form) > 0) file.draw(rect{left, top, right - left, header_height(page, form)}, green);
+            if (form.footer > 0) file.draw(rect{left, bottom - form.footer * points_per_px, right - left, form.footer * points_per_px}, green);
         }
 
         void save(const std::filesystem::path &path) const {
             checked();
             std::optional<pdflite::writer> file;
-            if (settings.protection) file.emplace(path, settings.size, settings.turned, *settings.protection);
-            else file.emplace(path, settings.size, settings.turned);
+            // Every page in its own orientation: the first's the file's, the rest added as they are.
+            const auto first_turned = shape_of(1).turned;
+            if (settings.protection) file.emplace(path, settings.size, first_turned, *settings.protection);
+            else file.emplace(path, settings.size, first_turned);
             file->builtin_fonts(settings.builtin_fonts);
             file->image_resolution(settings.image_resolution);
-            file->set_page(page_count());
+            for (unsigned page = 2; page <= page_count(); ++page) file->new_page(settings.size, shape_of(page).turned);
 
-            for (std::size_t i = 0; i < cuts.size(); ++i) {
-                checked();
-                const unsigned page = page_of_content(i);
-                file->set_page(page);
-                rect area = content_area(page);
-                if (const double lead = lead_of(i); lead > 0) {
-                    // The table's header rows again, then the page's own part below them.
-                    const auto &band = bands[lead_bands[i]];
-                    graphics::drawing head;
-                    const auto &items = recorded.items();
-                    for (std::size_t k = 0; k < items.size(); ++k) {
-                        const rect &box = recorded_sizes[k].box;
-                        if (box.top() >= band.head_top - 0.5 && box.bottom() <= band.head_bottom + 0.5) head.add(items[k]);
+            for (const auto &f: flows)
+                for (std::size_t i = 0; i < f.cuts.size(); ++i) {
+                    checked();
+                    const unsigned page = page_of(f, i);
+                    file->set_page(page);
+                    rect area = content_area(page, *f.form);
+                    if (const double lead = f.lead_of(i); lead > 0) {
+                        // The table's header rows again, then the page's own part below them.
+                        const auto &band = f.bands[f.lead_bands[i]];
+                        graphics::drawing head;
+                        const auto &items = f.recorded.items();
+                        for (std::size_t k = 0; k < items.size(); ++k) {
+                            const rect &box = f.recorded_sizes[k].box;
+                            // A pixel's leeway: litehtml rounds boxes (a cell's background) to whole pixels
+                            if (box.top() >= band.head_top - 1 && box.bottom() <= band.head_bottom + 1) head.add(items[k]);
+                        }
+                        head.apply(transform::translate(0, -band.head_top).then(transform::scale(points_per_px)).then(transform::translate(area.left(), area.top())));
+                        file->draw(head);
+                        area = rect{area.left(), area.top() + lead * points_per_px, area.width(), std::max(1.0, area.height() - lead * points_per_px)};
                     }
-                    head.apply(transform::translate(0, -band.head_top).then(transform::scale(points_per_px)).then(transform::translate(area.left(), area.top())));
-                    file->draw(head);
-                    area = rect{area.left(), area.top() + lead * points_per_px, area.width(), std::max(1.0, area.height() - lead * points_per_px)};
+                    draw_part(*file, f.recorded, f.recorded_sizes, f.cuts[i], area);
                 }
-                draw_part(*file, recorded, recorded_sizes, cuts[i], area);
+            for (std::size_t i = 0; i < toc_cuts.size(); ++i) {
+                checked();
+                const unsigned page = page_of_toc(i);
+                file->set_page(page);
+                draw_part(*file, toc_recorded, toc_sizes, toc_cuts[i], content_area(page, main_shape()));
             }
-            draw_pages(*file, toc_recorded, toc_sizes, toc_cuts, [&](const std::size_t i) { return page_of_toc(i); });
-            add_links(*file, *content, [&](const double x, const double y) { return content_place(x, y); }, *content);
-            if (toc) add_links(*file, *toc, [&](const double x, const double y) { return toc_place(x, y); }, *content);
+            for (const auto &f: flows) add_links(*file, *f.content, [&](const double x, const double y) { return content_place(f, x, y); });
+            if (toc) add_links(*file, *toc, [&](const double x, const double y) { return toc_place(x, y); });
 
             std::map<std::string, part> headers, footers; // laid out once for every page that shows the same
             for (unsigned page = 1; page <= page_count(); ++page) {
                 checked();
                 file->set_page(page);
+                const shape &form = shape_of(page);
                 const double left = points(settings.margins.left);
                 const auto fixed_at = [&](const double top) {
                     return [=](const double x, const double y) -> std::optional<placed> {
@@ -770,26 +840,26 @@ namespace sc {
                 };
                 if (!settings.header.empty()) {
                     std::optional<litehtml::html> alone;
-                    auto [picture, header] = part_for(headers, settings.header, page, alone);
+                    auto [picture, header] = part_for(headers, settings.header, page, form, alone);
                     picture.apply(transform::scale(points_per_px).then(transform::translate(left, margin_top(page))));
                     file->draw(picture);
-                    add_links(*file, *header, fixed_at(margin_top(page)), *content);
+                    add_links(*file, *header, fixed_at(margin_top(page)));
                 }
                 if (!settings.footer.empty()) {
                     std::optional<litehtml::html> alone;
-                    auto [picture, bottom] = part_for(footers, settings.footer, page, alone);
-                    const double top = page_height - points(settings.margins.bottom) - footer * points_per_px;
+                    auto [picture, bottom] = part_for(footers, settings.footer, page, form, alone);
+                    const double top = form.page_height - points(settings.margins.bottom) - form.footer * points_per_px;
                     picture.apply(transform::scale(points_per_px).then(transform::translate(left, top)));
                     file->draw(picture);
-                    add_links(*file, *bottom, fixed_at(top), *content);
+                    add_links(*file, *bottom, fixed_at(top));
                 }
-                if (settings.draw_margins) draw_margins(*file, page);
+                if (settings.draw_margins) draw_margins(*file, page, form);
             }
 
             checked();
             if (settings.outline) add_outline(*file);
             auto metadata = settings.metadata;
-            if (!metadata.contains("Title") && !content->title().empty()) metadata["Title"] = content->title();
+            if (!metadata.contains("Title") && !flows.front().content->title().empty()) metadata["Title"] = flows.front().content->title();
             if (!metadata.contains("Producer")) metadata["Producer"] = "simply-cpp-html2pdf " SC_HTML2PDF_VERSION " (simply-cpp-pdflite " + std::string{pdflite::version()} + ")";
             for (const auto &[key, value]: metadata) file->metadata(key, value);
             file->close();
@@ -803,7 +873,11 @@ namespace sc {
     }
 
     html2pdf::converter::converter(const std::string_view html, options settings, std::function<void()> check)
-        : impl_(std::make_unique<impl>(html, std::move(settings), std::move(check))) {
+        : impl_(std::make_unique<impl>(std::vector<run>{{std::string{html}, settings.turned}}, std::move(settings), std::move(check))) {
+    }
+
+    html2pdf::converter::converter(const std::vector<run> &runs, options settings, std::function<void()> check)
+        : impl_(std::make_unique<impl>(runs, std::move(settings), std::move(check))) {
     }
 
     html2pdf::converter::converter(converter &&) noexcept = default;
@@ -812,7 +886,7 @@ namespace sc {
 
     unsigned html2pdf::converter::page_count() const { return impl_->page_count(); }
 
-    const std::vector<html2pdf::cut> &html2pdf::converter::cuts() const { return impl_->cuts; }
+    const std::vector<html2pdf::cut> &html2pdf::converter::cuts() const { return impl_->all_cuts; }
 
     void html2pdf::converter::save(const std::filesystem::path &file) const {
         try {

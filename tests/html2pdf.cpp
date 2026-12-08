@@ -47,6 +47,14 @@ namespace {
         return found;
     }
 
+    // A page's width in points (its MediaBox).
+    double page_width(const sc::pdflite::reader &pdf, const std::size_t index) {
+        using namespace sc::pdflite;
+        const auto box = pdf.resolve(*pdf.page(index).find("MediaBox")).as<array>();
+        const auto &right = box[2];
+        return right.is<double>() ? right.as<double>() : static_cast<double>(right.as<std::int64_t>());
+    }
+
     // Paragraphs enough for several pages.
     std::string paragraphs(const int many, const std::string &word = "Lorem") {
         std::string out;
@@ -350,6 +358,73 @@ int main() {
         for (std::size_t i = 2; i < file.page_count(); ++i)
             if (contains(page_content(file, i), "(Second)")) second = i + 1;
         CHECK(second > 2 && contains(toc, "(" + std::to_string(second) + ")"));
+    }
+
+    SECTION("Runs: landscape pages among portrait ones, numbered, listed and linked across them");
+    {
+        sc::html2pdf::options settings;
+        settings.builtin_fonts = true;
+        settings.toc_page = 2;
+        settings.toc_headings = "h2";
+        settings.margins.first_top = 10;
+        settings.footer = "<p style='text-align: right'>Footword #Page# of #ToPage#</p>";
+        settings.css = "table { border-collapse: collapse } th { background-color: #cc0000; color: #ffffff; padding: 3pt } td { padding: 3pt }";
+        std::string wide = "<h2 id='wide'>Widepart</h2><table style='width: 100%'><thead><tr><th>HeadCell</th><th>B</th></tr></thead><tbody>";
+        for (int i = 0; i < 90; ++i) wide += "<tr><td>Row " + std::to_string(i) + "</td><td>" + std::to_string(i) + "</td></tr>";
+        wide += "</tbody></table>";
+        const std::vector<sc::html2pdf::run> runs{
+            {"<html><head><title>Runs</title></head><body><h2>Firstpart</h2><p><a href='#wide'>to the wide part</a></p>" + paragraphs(5) + "</body></html>"},
+            {wide, sc::graphics::orientation::landscape},
+            {"<h2>Lastpart</h2>" + paragraphs(3)}};
+        const sc::html2pdf::converter pdf{runs, settings};
+        const auto path = directory / "runs.pdf";
+        pdf.save(path);
+        const sc::pdflite::reader file{path};
+        CHECK_EQ(file.page_count(), std::size_t{pdf.page_count()});
+        CHECK_EQ(pdf.cuts().size() + 1, std::size_t{pdf.page_count()}); // one table of contents page
+        std::size_t first = 99, widepart = 99, last = 99, rows = 0, heads = 0, landscape = 0;
+        const auto total = "(" + std::to_string(file.page_count()) + ")";
+        for (std::size_t i = 0; i < file.page_count(); ++i) {
+            const auto text = page_content(file, i);
+            const bool turned = page_width(file, i) > 800;
+            if (turned) ++landscape;
+            const bool contents = i == 1; // the table of contents names them too
+            if (!contents && contains(text, "(Firstpart)")) first = i;
+            if (!contents && contains(text, "(Widepart)")) widepart = i;
+            if (!contents && contains(text, "(Lastpart)")) last = i;
+            if (contains(text, "(Row)")) {
+                ++rows;
+                CHECK(turned); // the table's pages are landscape
+            }
+            heads += count(text, "(HeadCell)");
+            if (contains(text, "(Row)")) CHECK_MSG(contains(text, "0.8 0 0 rg"), "page " + std::to_string(i + 1)); // the header's background too
+            CHECK_MSG(contains(text, "(Footword)") && contains(text, total), "page " + std::to_string(i + 1)); // every page's footer, the right total
+        }
+        CHECK_EQ(first, std::size_t{0});
+        CHECK(page_width(file, 0) < 600 && page_width(file, 1) < 600); // the first page and the contents portrait
+        CHECK_EQ(widepart, std::size_t{2});                              // a run starts a page
+        CHECK(rows >= 2 && heads == rows);                               // its header rows on each of its pages
+        CHECK_EQ(landscape, rows);
+        CHECK(last == widepart + rows && page_width(file, last) < 600);  // portrait again after it
+        const auto toc = page_content(file, 1);
+        CHECK(contains(toc, "(" + std::to_string(widepart + 1) + ")") && contains(toc, "(" + std::to_string(last + 1) + ")"));
+        CHECK_EQ(count(read(path), "/Subtype /Link"), std::size_t{4}); // three entries, and the link to #wide
+        const auto outlines = file.resolve(file.catalog().at("Outlines")).as<sc::pdflite::dictionary>();
+        CHECK(outlines.contains("First"));
+        CHECK_THROWS_AS((sc::html2pdf::converter{std::vector<sc::html2pdf::run>{}, settings}), std::invalid_argument);
+    }
+
+    SECTION("A heading, a short paragraph, then a page break: all three on one page, no blank page");
+    {
+        sc::html2pdf::options settings;
+        settings.builtin_fonts = true;
+        settings.keep_with_next = "h2";
+        const sc::html2pdf::converter pdf{"<h2>Headword</h2><p>Short.</p><div style='page-break-before: always'></div><p>Nextword</p>", settings};
+        const auto path = directory / "heading-break.pdf";
+        pdf.save(path);
+        const sc::pdflite::reader file{path};
+        CHECK_EQ(file.page_count(), std::size_t{2});
+        CHECK(contains(page_content(file, 0), "(Headword)") && contains(page_content(file, 1), "(Nextword)"));
     }
 
     SECTION("A heading kept with what follows it");

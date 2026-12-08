@@ -80,6 +80,14 @@ namespace sc::html2pdf {
         double image_resolution = 150;
     };
 
+    /// A part of the content on pages of its own orientation (wide tables on landscape pages): it
+    /// starts a new page, laid out at its pages' width under the same header and footer, laid out
+    /// at that width too. HTML as the converter takes it; its <title> counts only in the first.
+    struct run {
+        std::string html;
+        graphics::orientation turned = graphics::orientation::portrait;
+    };
+
     /// Where the content was cut: each page's top and bottom in the laid out content (px).
     struct cut {
         double top;
@@ -122,6 +130,11 @@ namespace sc::html2pdf {
         /// step: a check comes before and after it, not during it.
         converter(std::string_view html, options settings, std::function<void()> check);
 
+        /// The content in runs, one after the other, each on pages of its own orientation (the
+        /// options' is the table of contents'). Page numbers, #ToPage#, the table of contents, the
+        /// outline and links to an #id go across them. Throws std::invalid_argument when there's none.
+        converter(const std::vector<run> &runs, options settings, std::function<void()> check = {});
+
         converter(converter &&) noexcept;
         converter &operator=(converter &&) noexcept;
         ~converter();
@@ -129,7 +142,8 @@ namespace sc::html2pdf {
         /// Pages in all, the table of contents' included.
         [[nodiscard]] unsigned page_count() const;
 
-        /// The content's pages, in order (without the table of contents).
+        /// The content's pages, in order (without the table of contents); a run's in its own
+        /// laid out content.
         [[nodiscard]] const std::vector<cut> &cuts() const;
 
         /// Writes the PDF; throws std::runtime_error when it can't.

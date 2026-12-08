@@ -40,6 +40,15 @@ one whole with what's in it
 `page-break-before: always` (`break-before: page`), starts a new page;
 `page-break-inside: avoid` keeps an element on one page.
 
+**Landscape pages among portrait ones** (3.2.0): give the content in runs, each starting a page
+of its own orientation, laid out at that width with the header and footer laid out to match. Page
+numbers, `#ToPage#`, the table of contents (in `settings.turned`), the outline and `#id` links go
+across them.
+
+```cpp
+const sc::html2pdf::converter pdf{{{intro_html}, {wide_tables_html, sc::graphics::orientation::landscape}, {rest_html}}, settings};
+```
+
 **Built-in fonts.** `settings.builtin_fonts = true` sets the text in PDF's built-in Helvetica,
 Times and Courier (CSS families map to them), which every reader has, so no font is embedded:
 smaller files, a little faster. Another installed family named in the CSS stays itself, and
