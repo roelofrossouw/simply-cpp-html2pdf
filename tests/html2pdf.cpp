@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -307,15 +308,18 @@ int main() {
             }
             return out;
         };
+        // The cells either side of a collapsed border each draw it (litehtml since sc-litehtml
+        // 4.3), in the same place: the red band twice, the blue box's left side once more.
         const auto red = fills("1 0 0 rg");
-        CHECK_EQ(std::size_t{1}, red.size());
-        if (!red.empty()) {
-            CHECK_EQ(std::size_t{1}, red[0].first);  // one subpath: the right-hand band
-            CHECK_EQ(std::size_t{4}, red[0].second); // a rectangle, no edges of no width beside it
+        CHECK_EQ(std::size_t{2}, red.size());
+        for (const auto &[subpaths, points]: red) {
+            CHECK_EQ(std::size_t{1}, subpaths); // one subpath: the right-hand band
+            CHECK_EQ(std::size_t{4}, points);   // a rectangle, no edges of no width beside it
         }
         const auto blue = fills("0 0 1 rg");
-        CHECK_EQ(std::size_t{1}, blue.size());
-        if (!blue.empty()) CHECK_EQ(std::size_t{2}, blue[0].first); // the box: still one ring, as before
+        CHECK_EQ(std::size_t{1}, std::ranges::count_if(blue, [](const auto &fill) { return fill.first == 2; })); // the box: still one ring
+        for (const auto &[subpaths, points]: blue)
+            if (subpaths != 2) CHECK_EQ(std::size_t{4}, points); // the neighbour's band: a rectangle
     }
 
     SECTION("Colours with a channel of 0x99 (#900, #990000)");
@@ -552,6 +556,39 @@ int main() {
         }
         CHECK(!alone);
         CHECK(!apart);
+    }
+
+    SECTION("Columns sized by <colgroup>: its widths, no extra row");
+    {
+        sc::html2pdf::options settings;
+        settings.builtin_fonts = true;
+        settings.margins.first_top.reset();
+        settings.css = "body { margin: 0 }"; // the table the page's width
+        const auto path = directory / "colgroup.pdf";
+        sc::html2pdf::converter{"<table style='width: 100%; border-spacing: 0'><colgroup><col style='width: 12%'><col style='width: 88%'></colgroup>"
+                                "<tr><td style='padding: 0'>Codeword</td><td style='padding: 0'>Textword</td></tr></table>",
+                                settings}
+            .save(path);
+        sc::html2pdf::converter{"<table style='width: 100%; border-spacing: 0'>"
+                                "<tr><td style='padding: 0; width: 12%'>Codeword</td><td style='padding: 0; width: 88%'>Textword</td></tr></table>",
+                                settings}
+            .save(directory / "widths.pdf");
+        // Where a word is written: its text matrix's x and y (1 0 0 1 x y Tm before it).
+        const auto at = [](const std::string &text, const std::string &word) {
+            const auto end = text.rfind(" Tm", text.find("(" + word + ") Tj"));
+            const auto start = text.rfind("1 0 0 1 ", end) + 8;
+            std::istringstream numbers{text.substr(start, end - start)};
+            std::pair<double, double> out{-1, -1};
+            numbers >> out.first >> out.second;
+            return out;
+        };
+        const auto text = page_content(sc::pdflite::reader{path}, 0), cells = page_content(sc::pdflite::reader{directory / "widths.pdf"}, 0);
+        const double width = 595.2756 - (settings.margins.left + settings.margins.right) * 72 / 25.4;
+        const auto code = at(text, "Codeword"), words = at(text, "Textword");
+        CHECK_LT(std::abs(words.first - code.first - 0.12 * width), 1.0); // the first column 12% wide
+        CHECK_EQ(code.second, words.second);
+        CHECK_EQ(code, at(cells, "Codeword")); // where the widths on the cells put them: no empty row above
+        CHECK_EQ(words, at(cells, "Textword"));
     }
 
     SECTION("Mistakes");

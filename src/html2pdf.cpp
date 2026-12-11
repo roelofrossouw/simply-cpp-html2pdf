@@ -34,14 +34,6 @@ namespace sc {
             for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
         }
 
-        // litehtml doesn't size columns by <colgroup>: its <col>s become a row of cells that do.
-        std::string prepared(std::string html) {
-            replace_all(html, "<colgroup>", "<tr>");
-            replace_all(html, "<col ", "<td ");
-            replace_all(html, "</colgroup>", "</tr>");
-            return html;
-        }
-
         bool styled(const web::style &style, const std::string_view property, const std::initializer_list<std::string_view> values) {
             const auto value = style.value(property);
             return value && std::ranges::any_of(values, [&](const std::string_view wanted) { return *value == wanted; });
@@ -411,7 +403,7 @@ namespace sc {
         [[nodiscard]] litehtml::html laid_out(const std::string &text, const unsigned page, const shape &form) const {
             auto options = settings.html;
             options.css = settings.css + (page == 1 ? first_page_css : other_page_css);
-            litehtml::html document{prepared(text), options};
+            litehtml::html document{text, options};
             document.layout(form.width);
             return document;
         }
@@ -576,7 +568,7 @@ namespace sc {
             auto options = settings.html;
             options.css = settings.css + marker_css;
             checked();
-            f.content.emplace(prepared(std::string{html}), options);
+            f.content.emplace(html, options);
             checked();
             f.content->layout(f.form->width);
             checked();
