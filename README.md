@@ -36,7 +36,8 @@ pdf.save("report.pdf");
 into pages between lines of text, images and boxes, never through them: a box
 (background, border, an SVG's shapes) that fits on a page moves to the next
 one whole with what's in it
-(`split_boxes = true` cuts them as browsers print). `<section>`, or a style of
+(`split_boxes = true` cuts them as browsers print). `<section>` (an invisible marker whose text
+is its table of contents entry, not a wrapper: what's inside it isn't shown), or a style of
 `page-break-before: always` (`break-before: page`), starts a new page;
 `page-break-inside: avoid` keeps an element on one page.
 
