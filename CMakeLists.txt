@@ -14,16 +14,16 @@ find_or_install_package(sc-litehtml simply-cpp-litehtml-dev simply-cpp-litehtml 
 # sc::pdflite::writer (the canvas, sc-pdf's sc::pdf until it moved into sc-pdflite; raise this floor to the
 # sc-pdflite release that has writer.h) and sc::pdflite::version(), for the Producer, since 4.6.0.
 find_or_install_package(sc-pdflite simply-cpp-pdflite-dev simply-cpp-pdflite 6.2.0) # 6.2.0: writer::new_page(size, orientation), for runs; 4.6.3: colour channels clamped to 0 to 1; 4.7.1: revisions 2 to 6 read, "can't read" told apart from a wrong password
-# web::style, for the page boxes' CSS.
-find_or_install_package(sc-web simply-cpp-web-dev simply-cpp-web 3.0.0)
+# sc::xml::style, for the elements' style attributes (page breaks).
+find_or_install_package(sc-xml simply-cpp-xml-dev simply-cpp-xml 1.0.0)
 
 set(SOURCE_OBJECTS)
 set(SOURCE_LIBRARIES)
 set(SOURCE_LINK_LIBRARIES)
 
 add_sc_object(html2pdf
-        LINK_LIBRARIES sc::sc-litehtml sc::sc-pdflite sc::sc-web sc::sc-core
-        PUBLIC_LINK_LIBRARIES sc::sc-litehtml sc::sc-pdflite sc::sc-web sc::sc-core)
+        LINK_LIBRARIES sc::sc-litehtml sc::sc-pdflite sc::sc-xml sc::sc-core
+        PUBLIC_LINK_LIBRARIES sc::sc-litehtml sc::sc-pdflite sc::sc-xml sc::sc-core)
 
 # The Producer files are written with by default.
 target_compile_definitions(sc-obj-html2pdf PRIVATE SC_HTML2PDF_VERSION="${SC_VERSION}")
@@ -54,4 +54,4 @@ add_sc_example(sc-html2pdf-demo)
 # Named, not left to dpkg-shlibdeps: sc-graphics wants an emoji font. The simply-cpp modules it links
 # are added by package_sc_module(), at the versions it was built against.
 package_sc_module(DEPENDS fonts-noto-color-emoji
-        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-litehtml-dev (>= 4.3.0~)" "simply-cpp-pdflite-dev (>= 6.2.0~)")
+        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-litehtml-dev (>= 4.3.0~)" "simply-cpp-pdflite-dev (>= 6.2.0~)" "simply-cpp-xml-dev (>= 1.0.0~)")

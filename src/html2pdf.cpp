@@ -2,7 +2,7 @@
 
 #include <sc/pdflite/document.h>
 #include <sc/pdflite/writer.h>
-#include <sc/web/style.h>
+#include <sc/xml/style.h>
 
 #include <algorithm>
 #include <cctype>
@@ -34,7 +34,7 @@ namespace sc {
             for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
         }
 
-        bool styled(const web::style &style, const std::string_view property, const std::initializer_list<std::string_view> values) {
+        bool styled(const xml::style &style, const std::string_view property, const std::initializer_list<std::string_view> values) {
             const auto value = style.value(property);
             return value && std::ranges::any_of(values, [&](const std::string_view wanted) { return *value == wanted; });
         }
@@ -319,7 +319,7 @@ namespace sc {
             std::vector<double> breaks;
             std::vector<kept> whole;
             for (const auto &element: document.select("section, [style]")) {
-                const web::style style{element.attribute("style").value_or("")};
+                const xml::style style{element.attribute("style").value_or("")};
                 const rect box = element.box();
                 if (element.name() == "section" || styled(style, "page-break-before", {"always", "page"}) ||
                     styled(style, "break-before", {"page", "always"}))
