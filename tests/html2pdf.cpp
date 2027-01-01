@@ -641,6 +641,50 @@ int main() {
         CHECK_EQ(radial, std::size_t{2}); // the CSS one and the SVG's
     }
 
+    SECTION("Many tables over many pages: each row once and in order, headers repeated, links kept");
+    {
+        // A made-up schedule, in the shape that was slow: tables of items one after the other, their
+        // header rows shown again on every page they run onto, and links down to the last ones.
+        sc::html2pdf::options settings;
+        settings.builtin_fonts = true;
+        settings.css = "table { width: 100%; border-collapse: collapse } th { background: #ddd } td, th { border: 0.5pt solid #999; padding: 2pt }";
+        std::string html = "<p>";
+        for (int t = 0; t < 30; t += 7) html += "<a href='#part" + std::to_string(t) + "'>to part " + std::to_string(t) + "</a> ";
+        html += "</p>";
+        int rows = 0;
+        for (int t = 0; t < 30; ++t) {
+            html += "<h3 id='part" + std::to_string(t) + "'>Part " + std::to_string(t) + "</h3><table><thead><tr><th>Headitem</th><th>Amount</th></tr></thead><tbody>";
+            for (int r = 0; r < 12 + (t * 7) % 23; ++r, ++rows)
+                html += "<tr><td>Row" + std::to_string(rows) + "</td><td>" + std::to_string(r * 100) + "</td></tr>";
+            html += "</tbody></table>";
+        }
+        const sc::html2pdf::converter pdf{html, settings};
+        const auto path = directory / "tables.pdf";
+        pdf.save(path);
+        const sc::pdflite::reader file{path};
+        CHECK_LT(10u, pdf.page_count());
+        CHECK_EQ(pdf.cuts().size(), std::size_t{pdf.page_count()});
+        std::vector<int> seen(static_cast<std::size_t>(rows), 0);
+        int last = -1;
+        bool in_order = true, headed = true;
+        for (std::size_t i = 0; i < file.page_count(); ++i) {
+            const auto text = page_content(file, i);
+            bool any = false;
+            for (int r = 0; r < rows; ++r)
+                if (contains(text, "(Row" + std::to_string(r) + ")")) {
+                    ++seen[static_cast<std::size_t>(r)];
+                    in_order = in_order && r > last;
+                    last = r;
+                    any = true;
+                }
+            if (any && !contains(text, "(Headitem)")) headed = false; // every page with rows has a header
+        }
+        CHECK(std::ranges::all_of(seen, [](const int n) { return n == 1; }));
+        CHECK(in_order);
+        CHECK(headed);
+        CHECK_EQ(count(read(path), "/Subtype /Link"), std::size_t{5});
+    }
+
     SECTION("Mistakes");
     {
         sc::html2pdf::options settings;

@@ -238,8 +238,9 @@ namespace sc {
 
         // The content page holding y (px), from 0.
         [[nodiscard]] static std::size_t cut_at(const std::vector<cut> &pages, const double y) {
-            for (std::size_t i = 0; i < pages.size(); ++i)
-                if (y < pages[i].bottom - 1e-6) return i;
+            // The pages run down the document, their bottoms rising: the first one y is above the bottom of.
+            const auto found = std::ranges::partition_point(pages, [&](const cut &page) { return !(y < page.bottom - 1e-6); });
+            if (found != pages.end()) return static_cast<std::size_t>(found - pages.begin());
             return pages.empty() ? 0 : pages.size() - 1;
         }
 
@@ -269,6 +270,15 @@ namespace sc {
                 if (sc::whole(items[i], sizes[i].box, settings.split_boxes, tallest))
                     whole.push_back({sizes[i].box.top(), sizes[i].box.bottom(), sizes[i].reach});
             std::ranges::sort(breaks);
+            // By top, so each page looks only at what starts on it (which moves a page's end doesn't
+            // depend on the order: the end settles on the lowest top that nothing crosses).
+            std::ranges::sort(whole, {}, &kept::top);
+            const auto starting_from = [&](const double y) { // the first box whose top is at y or below
+                return std::ranges::partition_point(whole, [&](const kept &box) { return box.top < y; });
+            };
+            const auto starting_below = [&](const double y) { // the first box whose top is below y
+                return std::ranges::partition_point(whole, [&](const kept &box) { return box.top <= y; });
+            };
             std::vector<cut> out;
             if (page_leads) page_leads->clear();
             if (page_bands) page_bands->clear();
@@ -289,21 +299,24 @@ namespace sc {
                 // At the next hard break, unless there's nothing above it on the page.
                 double hard = start + height(page) - lead;
                 bool at_break = false;
-                for (const double at: breaks)
-                    if (at > start + 0.5 && at < hard && std::ranges::any_of(whole, [&](const kept &box) { return box.top >= start - 0.01 && box.top < at; })) {
-                        hard = at;
+                const auto first_on_page = starting_from(start - 0.01);
+                for (auto at = std::ranges::upper_bound(breaks, start + 0.5); at != breaks.end() && *at < hard; ++at)
+                    if (first_on_page != whole.end() && first_on_page->top < *at) {
+                        hard = *at;
                         at_break = true;
                         break;
                     }
                 // Ending at a hard break, nothing moves: what follows starts the next page anyway (a heading kept
                 // with the next lines, a short paragraph and then a break, stays with that paragraph).
                 double end = hard;
+                const auto first_below = starting_below(start + 0.5);
                 for (bool moved = !at_break; moved;) {
                     moved = false;
-                    for (const auto &box: whole)
-                        if (box.top > start + 0.5 && box.top < end && box.bottom > end + box.reach) {
-                            end = box.top;
+                    for (auto box = first_below; box != whole.end() && box->top < end; ++box)
+                        if (box->bottom > end + box->reach) {
+                            end = box->top;
                             moved = true;
+                            break;
                         }
                 }
                 if (end <= start + 0.5) end = hard; // what won't fit on any page is cut after all
@@ -657,11 +670,37 @@ namespace sc {
         }
 
         // The part of a recorded document a page shows, placed on it and clipped to its area.
-        static void draw_part(pdflite::writer &file, const graphics::drawing &picture, const std::vector<measured> &sizes, const cut &part, const rect &area) {
+        // For each page of a document cut into pages, the items that may show on it (those
+        // draw_part() looks at), in drawing order: each page looks at its own, not at the whole
+        // document's (which made writing a long document take the square of its length).
+        static std::vector<std::vector<std::size_t>> items_by_page(const std::vector<measured> &sizes, const std::vector<cut> &pages) {
+            std::vector<std::vector<std::size_t>> out(pages.size());
+            for (std::size_t i = 0; i < sizes.size(); ++i) {
+                const rect &box = sizes[i].box;
+                // Its top above the page's bottom (a hairline's 2 px past it too), its bottom below the page's top.
+                auto page = std::ranges::partition_point(pages, [&](const cut &each) { return !(box.top() < each.bottom + 2); });
+                for (; page != pages.end() && box.bottom() > page->top - 1; ++page) out[static_cast<std::size_t>(page - pages.begin())].push_back(i);
+            }
+            return out;
+        }
+
+        // The items wholly inside a band of a document (top to bottom, a pixel's leeway), in drawing order.
+        static std::vector<std::size_t> items_within(const std::vector<measured> &sizes, const std::vector<std::size_t> &by_top, const double top,
+                                                     const double bottom) {
+            std::vector<std::size_t> out;
+            auto at = std::ranges::partition_point(by_top, [&](const std::size_t i) { return sizes[i].box.top() < top - 1; });
+            for (; at != by_top.end() && sizes[*at].box.top() <= bottom + 1; ++at)
+                if (sizes[*at].box.bottom() <= bottom + 1) out.push_back(*at);
+            std::ranges::sort(out);
+            return out;
+        }
+
+        static void draw_part(pdflite::writer &file, const graphics::drawing &picture, const std::vector<measured> &sizes, const std::vector<std::size_t> &candidates,
+                              const cut &part, const rect &area) {
             graphics::drawing shown;
             double below = 0; // how far a line's descender reaches past the page's cut
             const auto &items = picture.items();
-            for (std::size_t i = 0; i < items.size(); ++i) {
+            for (const std::size_t i: candidates) {
                 const auto &[box, reach] = sizes[i];
                 // A thin line just past a cut (a table row's bottom border) ends the page before
                 // rather than starting the next one alone.
@@ -709,18 +748,45 @@ namespace sc {
             return place(toc_cuts, [&](const std::size_t i) { return page_of_toc(i); }, main_shape(), x, y);
         }
 
-        // Where an element with this id (or an <a name>) is, in whichever flow has it.
-        [[nodiscard]] std::optional<placed> target(const std::string &id) const {
+        // Each flow's ids and <a name>s, where their first element's top left is (px): looked up
+        // rather than searched for link by link (which took the links times the document's length).
+        struct anchors {
+            std::map<std::string, std::pair<double, double>, std::less<>> ids, names;
+        };
+
+        [[nodiscard]] std::vector<anchors> anchors_of() const {
+            std::vector<anchors> all;
             for (const auto &f: flows) {
-                auto found = f.content->select("[id=\"" + id + "\"]");
-                if (found.empty()) found = f.content->select("a[name=\"" + id + "\"]");
-                if (!found.empty()) return content_place(f, found.front().box().left(), found.front().box().top());
+                auto &each = all.emplace_back();
+                for (const auto &element: f.content->select("[id]")) {
+                    const rect box = element.box();
+                    each.ids.emplace(element.attribute("id").value_or(""), std::pair{box.left(), box.top()});
+                }
+                for (const auto &element: f.content->select("a[name]")) {
+                    const rect box = element.box();
+                    each.names.emplace(element.attribute("name").value_or(""), std::pair{box.left(), box.top()});
+                }
+            }
+            return all;
+        }
+
+        // Where an element with this id (or an <a name>) is, in whichever flow has it.
+        [[nodiscard]] std::optional<placed> target(const std::vector<anchors> &all, const std::string &id) const {
+            for (std::size_t i = 0; i < flows.size() && i < all.size(); ++i) {
+                const auto &each = all[i];
+                const auto *found = [&]() -> const std::pair<double, double> * {
+                    if (const auto at = each.ids.find(id); at != each.ids.end()) return &at->second;
+                    if (const auto at = each.names.find(id); at != each.names.end()) return &at->second;
+                    return nullptr;
+                }();
+                if (found) return content_place(flows[i], found->first, found->second);
             }
             return std::nullopt;
         }
 
         // The links in a document, where(x, y) placing a point of it (px) on its page.
-        void add_links(pdflite::writer &file, const litehtml::html &document, const std::function<std::optional<placed>(double, double)> &where) const {
+        void add_links(pdflite::writer &file, const std::vector<anchors> &all, const litehtml::html &document,
+                       const std::function<std::optional<placed>(double, double)> &where) const {
             for (const auto &link: document.select("a[href]")) {
                 const auto href = link.attribute("href").value_or("");
                 const rect box = link.box();
@@ -736,7 +802,7 @@ namespace sc {
                         // not a number: no link
                     }
                 } else if (href.starts_with('#')) {
-                    if (const auto to = target(href.substr(1))) file.add_link(to->page, area, std::max(0.0, to->y - 4));
+                    if (const auto to = target(all, href.substr(1))) file.add_link(to->page, area, std::max(0.0, to->y - 4));
                 } else {
                     file.add_link(litehtml::html::resolve(href, settings.html.base_url), area);
                 }
@@ -792,7 +858,11 @@ namespace sc {
             file->image_resolution(settings.image_resolution);
             for (unsigned page = 2; page <= page_count(); ++page) file->new_page(settings.size, shape_of(page).turned);
 
-            for (const auto &f: flows)
+            for (const auto &f: flows) {
+                const auto on_page = items_by_page(f.recorded_sizes, f.cuts);
+                // The items by top, and each table's header rows drawn once, for the pages that repeat them.
+                std::vector<std::size_t> by_top;
+                std::map<std::size_t, graphics::drawing> heads;
                 for (std::size_t i = 0; i < f.cuts.size(); ++i) {
                     checked();
                     const unsigned page = page_of(f, i);
@@ -801,27 +871,37 @@ namespace sc {
                     if (const double lead = f.lead_of(i); lead > 0) {
                         // The table's header rows again, then the page's own part below them.
                         const auto &band = f.bands[f.lead_bands[i]];
-                        graphics::drawing head;
-                        const auto &items = f.recorded.items();
-                        for (std::size_t k = 0; k < items.size(); ++k) {
-                            const rect &box = f.recorded_sizes[k].box;
+                        auto found = heads.find(f.lead_bands[i]);
+                        if (found == heads.end()) {
+                            if (by_top.empty()) {
+                                by_top.resize(f.recorded_sizes.size());
+                                for (std::size_t k = 0; k < by_top.size(); ++k) by_top[k] = k;
+                                std::ranges::stable_sort(by_top, {}, [&](const std::size_t k) { return f.recorded_sizes[k].box.top(); });
+                            }
+                            graphics::drawing rows;
+                            const auto &items = f.recorded.items();
                             // A pixel's leeway: litehtml rounds boxes (a cell's background) to whole pixels
-                            if (box.top() >= band.head_top - 1 && box.bottom() <= band.head_bottom + 1) head.add(items[k]);
+                            for (const std::size_t k: items_within(f.recorded_sizes, by_top, band.head_top, band.head_bottom)) rows.add(items[k]);
+                            found = heads.emplace(f.lead_bands[i], std::move(rows)).first;
                         }
+                        graphics::drawing head = found->second;
                         head.apply(transform::translate(0, -band.head_top).then(transform::scale(points_per_px)).then(transform::translate(area.left(), area.top())));
                         file->draw(head);
                         area = rect{area.left(), area.top() + lead * points_per_px, area.width(), std::max(1.0, area.height() - lead * points_per_px)};
                     }
-                    draw_part(*file, f.recorded, f.recorded_sizes, f.cuts[i], area);
+                    draw_part(*file, f.recorded, f.recorded_sizes, on_page[i], f.cuts[i], area);
                 }
+            }
+            const auto toc_on_page = items_by_page(toc_sizes, toc_cuts);
             for (std::size_t i = 0; i < toc_cuts.size(); ++i) {
                 checked();
                 const unsigned page = page_of_toc(i);
                 file->set_page(page);
-                draw_part(*file, toc_recorded, toc_sizes, toc_cuts[i], content_area(page, main_shape()));
+                draw_part(*file, toc_recorded, toc_sizes, toc_on_page[i], toc_cuts[i], content_area(page, main_shape()));
             }
-            for (const auto &f: flows) add_links(*file, *f.content, [&](const double x, const double y) { return content_place(f, x, y); });
-            if (toc) add_links(*file, *toc, [&](const double x, const double y) { return toc_place(x, y); });
+            const auto all_anchors = anchors_of();
+            for (const auto &f: flows) add_links(*file, all_anchors, *f.content, [&](const double x, const double y) { return content_place(f, x, y); });
+            if (toc) add_links(*file, all_anchors, *toc, [&](const double x, const double y) { return toc_place(x, y); });
 
             std::map<std::string, part> headers, footers; // laid out once for every page that shows the same
             for (unsigned page = 1; page <= page_count(); ++page) {
@@ -839,7 +919,7 @@ namespace sc {
                     auto [picture, header] = part_for(headers, settings.header, page, form, alone);
                     picture.apply(transform::scale(points_per_px).then(transform::translate(left, margin_top(page))));
                     file->draw(picture);
-                    add_links(*file, *header, fixed_at(margin_top(page)));
+                    add_links(*file, all_anchors, *header, fixed_at(margin_top(page)));
                 }
                 if (!settings.footer.empty()) {
                     std::optional<litehtml::html> alone;
@@ -847,7 +927,7 @@ namespace sc {
                     const double top = form.page_height - points(settings.margins.bottom) - form.footer * points_per_px;
                     picture.apply(transform::scale(points_per_px).then(transform::translate(left, top)));
                     file->draw(picture);
-                    add_links(*file, *bottom, fixed_at(top));
+                    add_links(*file, all_anchors, *bottom, fixed_at(top));
                 }
                 if (settings.draw_margins) draw_margins(*file, page, form);
             }
