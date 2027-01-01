@@ -3,6 +3,7 @@
 #include <sc/html2pdf/html2pdf.h>
 #include <sc/pdflite/document.h>
 #include <sc/pdflite/reader.h>
+#include <sc/core/base64.h>
 
 #include "sc_test.h"
 
@@ -589,6 +590,37 @@ int main() {
         CHECK_EQ(code.second, words.second);
         CHECK_EQ(code, at(cells, "Codeword")); // where the widths on the cells put them: no empty row above
         CHECK_EQ(words, at(cells, "Textword"));
+    }
+
+    SECTION("One SVG shown many times is written once");
+    {
+        // A background of many small shapes on every box of a page of disks: the file holds it once
+        // (a form), whatever the number of boxes.
+        std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><circle cx='100' cy='100' r='98' fill='#cde'/>"
+                          "<text x='100' y='30' font-size='12' text-anchor='middle'>Made up</text>";
+        for (int i = 0; i < 400; ++i)
+            svg += "<line x1='" + std::to_string(10 + (i * 37) % 180) + "' y1='" + std::to_string(10 + (i * 53) % 180) + "' x2='" +
+                   std::to_string(10 + (i * 71) % 180) + "' y2='" + std::to_string(10 + (i * 29) % 180) + "' stroke='#246' stroke-width='0.5'/>";
+        svg += "</svg>";
+        sc::html2pdf::options settings;
+        settings.css = ".d{width:40mm;height:40mm;display:inline-block;margin:2mm;background:url(data:image/svg+xml;base64," + sc::base64::encode(svg) +
+                       ") no-repeat;background-size:40mm 40mm}";
+        const auto boxes = [&](const int many) {
+            std::string html;
+            for (int i = 0; i < many; ++i) html += "<div class=d>Disk " + std::to_string(i + 1) + "</div>";
+            return html;
+        };
+        const auto one = directory / "svg-one.pdf", many = directory / "svg-many.pdf";
+        sc::html2pdf::converter{boxes(1), settings}.save(one);
+        sc::html2pdf::converter lots{boxes(120), settings};
+        lots.save(many);
+        CHECK_LT(1u, lots.page_count());
+        const auto file = read(many);
+        std::size_t forms = 0;
+        for (auto at = file.find("/Subtype /Form"); at != std::string::npos; at = file.find("/Subtype /Form", at + 1)) ++forms;
+        CHECK_EQ(forms, std::size_t{1});
+        // 120 boxes cost their labels and placements, not 120 copies of the picture.
+        CHECK_LT(std::filesystem::file_size(many), 3 * std::filesystem::file_size(one));
     }
 
     SECTION("Mistakes");
