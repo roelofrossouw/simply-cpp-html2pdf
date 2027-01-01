@@ -10,10 +10,10 @@ message(STATUS "SimplyCPP ${SC_MODULE} Version: ${SC_VERSION}")
 
 find_or_install_package(sc-core simply-cpp-dev simply-cpp 4.0.0) # 2.1.2: colours such as #900 no longer come out a hair below 0; 2.1.3: every CSS form of rgb()/hsl()
 # The HTML engine (litehtml) and the PDF writer (sc-pdflite's writer, which was sc-pdf's sc::pdf).
-find_or_install_package(sc-litehtml simply-cpp-litehtml-dev simply-cpp-litehtml 5.0.0) # 5.0.0: SVG images by reference (written once); 4.3.0: columns sized by <colgroup>/<col>
+find_or_install_package(sc-litehtml simply-cpp-litehtml-dev simply-cpp-litehtml 6.0.0) # 6.0.0: radial gradients; 5.0.0: SVG images by reference (written once); 4.3.0: columns sized by <colgroup>/<col>
 # sc::pdflite::writer (the canvas, sc-pdf's sc::pdf until it moved into sc-pdflite; raise this floor to the
 # sc-pdflite release that has writer.h) and sc::pdflite::version(), for the Producer, since 4.6.0.
-find_or_install_package(sc-pdflite simply-cpp-pdflite-dev simply-cpp-pdflite 7.0.1) # 7.0.1: shared drawings as forms; 6.2.0: writer::new_page(size, orientation), for runs; 4.6.3: colour channels clamped to 0 to 1; 4.7.1: revisions 2 to 6 read, "can't read" told apart from a wrong password
+find_or_install_package(sc-pdflite simply-cpp-pdflite-dev simply-cpp-pdflite 8.0.0) # 8.0.0: gradients as shadings; 7.0.1: shared drawings as forms; 6.2.0: writer::new_page(size, orientation), for runs; 4.6.3: colour channels clamped to 0 to 1; 4.7.1: revisions 2 to 6 read, "can't read" told apart from a wrong password
 # sc::xml::style, for the elements' style attributes (page breaks).
 find_or_install_package(sc-xml simply-cpp-xml-dev simply-cpp-xml 1.0.0)
 
@@ -54,4 +54,4 @@ add_sc_example(sc-html2pdf-demo)
 # Named, not left to dpkg-shlibdeps: sc-graphics wants an emoji font. The simply-cpp modules it links
 # are added by package_sc_module(), at the versions it was built against.
 package_sc_module(DEPENDS fonts-noto-color-emoji
-        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-litehtml-dev (>= 5.0.0~)" "simply-cpp-pdflite-dev (>= 7.0.1~)" "simply-cpp-xml-dev (>= 1.0.0~)")
+        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-litehtml-dev (>= 6.0.0~)" "simply-cpp-pdflite-dev (>= 8.0.0~)" "simply-cpp-xml-dev (>= 1.0.0~)")

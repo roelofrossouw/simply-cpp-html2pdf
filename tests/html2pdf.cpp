@@ -623,6 +623,24 @@ int main() {
         CHECK_LT(std::filesystem::file_size(many), 3 * std::filesystem::file_size(one));
     }
 
+    SECTION("Gradients as PDF shadings: CSS linear and radial ones, and an SVG's radialGradient");
+    {
+        const std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><radialGradient id='g'>"
+                                "<stop offset='0' stop-color='white'/><stop offset='1' stop-color='#036'/></radialGradient></defs>"
+                                "<circle cx='50' cy='50' r='48' fill='url(#g)'/></svg>";
+        const auto path = directory / "gradients.pdf";
+        sc::html2pdf::converter{"<div style='height:30mm;background:linear-gradient(to right, red, blue)'></div>"
+                                "<div style='height:30mm;background:radial-gradient(circle, white, green)'></div>"
+                                "<img style='width:30mm' src='data:image/svg+xml;base64," + sc::base64::encode(svg) + "'>"}
+            .save(path);
+        const auto file = read(path);
+        std::size_t axial = 0, radial = 0;
+        for (auto at = file.find("/ShadingType 2"); at != std::string::npos; at = file.find("/ShadingType 2", at + 1)) ++axial;
+        for (auto at = file.find("/ShadingType 3"); at != std::string::npos; at = file.find("/ShadingType 3", at + 1)) ++radial;
+        CHECK_EQ(axial, std::size_t{1});
+        CHECK_EQ(radial, std::size_t{2}); // the CSS one and the SVG's
+    }
+
     SECTION("Mistakes");
     {
         sc::html2pdf::options settings;
